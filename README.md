@@ -1,0 +1,29 @@
+# Area Dimmer Card
+
+Home Assistant's built-in compact **area card**, with press-and-drag dimming on its light button.
+
+- At rest it is the built-in area card: same look, same options, same tap behaviour.
+- **Tap the light button:** switches the light on or off.
+- **Press and drag on the light button:** the button opens into a brightness bar across the card. Drag left or right to dim, starting from the current brightness, and let go to keep it. Dragging to 0% switches the light off.
+
+Dragging works when the area has exactly one dimmable light, or when you name one with `light:`.
+
+## Install
+
+HACS → Custom repositories → `https://github.com/TomK/ha-area-dimmer-card`, category **Dashboard**. Then download **Area Dimmer Card**.
+
+## Use
+
+Every option of the built-in `area` card works. Add `light` to choose the light to dim.
+
+```yaml
+type: custom:area-dimmer-card
+area: cinema
+display_type: compact
+features:
+  - type: area-controls
+    controls: [light]
+features_position: inline
+sensor_classes: [temperature, humidity]
+# light: light.cinema_light   # optional
+```
