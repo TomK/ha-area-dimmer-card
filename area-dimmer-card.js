@@ -77,3 +77,174 @@ export function createThrottle(fn, intervalMs, now = () => Date.now()) {
     },
   };
 }
+
+/* ---------------------------------------------------------------------------
+ * Custom element (browser only)
+ * ------------------------------------------------------------------------- */
+
+const CONTROL_TAGS = new Set(['HUI-AREA-CONTROLS-CARD-FEATURE']);
+const DRAG_START_PX = 8;
+const THROTTLE_MS = 300;
+
+const STYLE = `
+  :host { display: block; position: relative; touch-action: pan-y; }
+  .bar {
+    position: absolute; inset: 0; display: none; align-items: center;
+    border-radius: var(--ha-card-border-radius, 12px); overflow: hidden;
+    background: var(--card-background-color, var(--ha-card-background));
+    border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color));
+    box-sizing: border-box; pointer-events: none; z-index: 1;
+  }
+  .bar.open { display: flex; }
+  .fill {
+    position: absolute; inset: 0 auto 0 0; width: 0;
+    background: var(--state-light-active-color, var(--amber-color, #ff9800)); opacity: 0.35;
+  }
+  .label {
+    position: relative; margin-left: auto; padding: 0 16px; display: flex; gap: 8px;
+    align-items: center; color: var(--primary-text-color);
+    font-size: var(--ha-font-size-l, 16px); font-weight: var(--ha-font-weight-medium, 500);
+    font-variant-numeric: tabular-nums;
+  }
+  .label ha-icon { color: var(--state-light-active-color, var(--amber-color, #ff9800)); }
+`;
+
+function startedOnLightControl(ev) {
+  return ev.composedPath().some((el) => el && CONTROL_TAGS.has(el.tagName));
+}
+
+if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-card')) {
+  class AreaDimmerCard extends HTMLElement {
+    constructor() {
+      super();
+      this._root = this.attachShadow({ mode: 'open' });
+      this._root.innerHTML = `<style>${STYLE}</style>
+        <div class="bar"><div class="fill"></div>
+          <div class="label"><ha-icon icon="mdi:lightbulb"></ha-icon><span class="pct"></span></div>
+        </div>`;
+      this._bar = this._root.querySelector('.bar');
+      this._fill = this._root.querySelector('.fill');
+      this._pct = this._root.querySelector('.pct');
+      this._drag = null;
+      this.addEventListener('pointerdown', (e) => this._down(e), true);
+      this.addEventListener('pointermove', (e) => this._move(e), true);
+      this.addEventListener('pointerup', (e) => this._up(e), true);
+      this.addEventListener('pointercancel', () => this._end(), true);
+    }
+
+    setConfig(config) {
+      if (!config?.area) throw new Error('area is required');
+      this._config = config;
+      const { light, ...rest } = config;
+      const inner = { ...rest, type: 'area' };
+      if (this._card) {
+        this._card.setConfig?.(inner);
+        return;
+      }
+      this._build(inner);
+    }
+
+    async _build(inner) {
+      const helpers = await window.loadCardHelpers();
+      const card = helpers.createCardElement(inner);
+      if (this._hass) card.hass = this._hass;
+      this._card = card;
+      this._root.insertBefore(card, this._bar);
+    }
+
+    set hass(hass) {
+      this._hass = hass;
+      if (this._card) this._card.hass = hass;
+    }
+
+    getCardSize() {
+      return this._card?.getCardSize?.() ?? 1;
+    }
+
+    getGridOptions() {
+      return this._card?.getGridOptions?.() ?? { columns: 6, rows: 1, min_columns: 6 };
+    }
+
+    static getStubConfig(hass) {
+      const area = Object.keys(hass?.areas ?? {})[0] ?? '';
+      return { area, display_type: 'compact', features: [{ type: 'area-controls', controls: ['light'] }], features_position: 'inline' };
+    }
+
+    _light() {
+      return this._hass ? pickLight(this._hass, this._config.area, this._config.light) : null;
+    }
+
+    _down(ev) {
+      if (ev.button > 0 || !startedOnLightControl(ev)) return;
+      const entityId = this._light();
+      if (!entityId) return;
+      this._drag = {
+        entityId, pointerId: ev.pointerId, x: ev.clientX, y: ev.clientY,
+        start: startBrightness(this._hass.states[entityId]), active: false, pct: null,
+        throttle: createThrottle((pct) => this._send(entityId, pct), THROTTLE_MS),
+      };
+    }
+
+    _move(ev) {
+      const d = this._drag;
+      if (!d || ev.pointerId !== d.pointerId) return;
+      const dx = ev.clientX - d.x;
+      const dy = ev.clientY - d.y;
+      if (!d.active) {
+        if (Math.abs(dy) > DRAG_START_PX && Math.abs(dy) >= Math.abs(dx)) { this._drag = null; return; }
+        if (Math.abs(dx) <= DRAG_START_PX || Math.abs(dx) <= Math.abs(dy)) return;
+        d.active = true;
+        d.x = ev.clientX; // measure from here so the bar does not jump by the threshold
+        try { this.setPointerCapture(ev.pointerId); } catch (_) { /* pointer already gone */ }
+        this._bar.classList.add('open');
+      }
+      ev.preventDefault();
+      const pct = dragToBrightness(d.start, ev.clientX - d.x, this.getBoundingClientRect().width || 1);
+      if (pct !== d.pct) {
+        d.pct = pct;
+        this._show(pct);
+        d.throttle.call(pct);
+      }
+    }
+
+    _up(ev) {
+      const d = this._drag;
+      if (!d || ev.pointerId !== d.pointerId) return;
+      if (d.active) this._swallowNextClick();
+      this._end();
+    }
+
+    _end() {
+      const d = this._drag;
+      this._drag = null;
+      if (!d?.active) return;
+      d.throttle.flush();
+      this._bar.classList.remove('open');
+    }
+
+    _show(pct) {
+      this._fill.style.width = `${pct}%`;
+      this._pct.textContent = `${pct}%`;
+    }
+
+    _swallowNextClick() {
+      const swallow = (e) => { e.stopPropagation(); e.preventDefault(); };
+      this.addEventListener('click', swallow, { capture: true, once: true });
+      // A click only follows if the pointer was released over the card.
+      setTimeout(() => this.removeEventListener('click', swallow, { capture: true }), 400);
+    }
+
+    _send(entityId, pct) {
+      if (pct === 0) this._hass.callService('light', 'turn_off', { entity_id: entityId });
+      else this._hass.callService('light', 'turn_on', { entity_id: entityId, brightness_pct: pct });
+    }
+  }
+
+  customElements.define('area-dimmer-card', AreaDimmerCard);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: 'area-dimmer-card',
+    name: 'Area dimmer card',
+    description: "The built-in area card, with press-and-drag dimming on its light button.",
+  });
+}
