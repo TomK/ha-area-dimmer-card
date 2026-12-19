@@ -5,6 +5,8 @@ import {
   startBrightness,
   dragToBrightness,
   createThrottle,
+  classifyMove,
+  canStartDrag,
 } from '../area-dimmer-card.js';
 
 const light = (state, modes = ['brightness'], attrs = {}) => ({
@@ -125,4 +127,65 @@ test('createThrottle sends again after the interval', () => {
   t = 400;
   th.call(2);
   assert.deepEqual(sent, [1, 2]);
+});
+
+test('pickLight: configured light that is unavailable gives no drag', () => {
+  const hass = makeHass({
+    entities: { 'light.a': { entity_id: 'light.a', area_id: 'cinema' } },
+    states: { 'light.a': light('unavailable') },
+  });
+  assert.equal(pickLight(hass, 'cinema', 'light.a'), null);
+});
+
+test('pickLight: configured on/off-only light gives no drag', () => {
+  const hass = makeHass({
+    entities: { 'light.a': { entity_id: 'light.a', area_id: 'cinema' } },
+    states: { 'light.a': light('off', ['onoff']) },
+  });
+  assert.equal(pickLight(hass, 'cinema', 'light.a'), null);
+});
+
+test('classifyMove: no button pressed abandons a pending drag (mouse hover)', () => {
+  const d = { x: 100, y: 50, active: false };
+  assert.equal(classifyMove(d, { clientX: 200, clientY: 50, buttons: 0 }, 8), 'abandon');
+});
+
+test('classifyMove: no button pressed ends an active drag', () => {
+  const d = { x: 100, y: 50, active: true };
+  assert.equal(classifyMove(d, { clientX: 120, clientY: 50, buttons: 0 }, 8), 'abandon');
+});
+
+test('classifyMove: vertical first abandons, small waits, horizontal starts, active drags', () => {
+  const d = { x: 100, y: 50, active: false };
+  assert.equal(classifyMove(d, { clientX: 102, clientY: 70, buttons: 1 }, 8), 'abandon');
+  assert.equal(classifyMove(d, { clientX: 105, clientY: 52, buttons: 1 }, 8), 'wait');
+  assert.equal(classifyMove(d, { clientX: 112, clientY: 52, buttons: 1 }, 8), 'start');
+  assert.equal(classifyMove({ ...d, active: true }, { clientX: 101, clientY: 90, buttons: 1 }, 8), 'drag');
+});
+
+test('canStartDrag: not while a drag is in progress, not for a second finger', () => {
+  assert.equal(canStartDrag(null, { isPrimary: true, button: 0 }), true);
+  assert.equal(canStartDrag({ active: true }, { isPrimary: true, button: 0 }), false);
+  assert.equal(canStartDrag(null, { isPrimary: false, button: 0 }), false);
+  assert.equal(canStartDrag(null, { isPrimary: true, button: 2 }), false);
+});
+
+test('createThrottle sends a held value when the interval ends, without a further call', () => {
+  let t = 0;
+  const timers = [];
+  const fakeTimers = {
+    setTimeout: (fn, ms) => { timers.push({ fn, at: t + ms }); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
+  };
+  const sent = [];
+  const th = createThrottle((v) => sent.push(v), 300, () => t, fakeTimers);
+  th.call(10);
+  t = 100;
+  th.call(40);
+  assert.deepEqual(sent, [10]);
+  t = 300;
+  for (const x of timers) if (x.fn && x.at <= t) x.fn();
+  assert.deepEqual(sent, [10, 40]);
+  th.flush();
+  assert.deepEqual(sent, [10, 40]);
 });

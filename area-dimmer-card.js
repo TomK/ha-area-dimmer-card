@@ -20,18 +20,40 @@ function areaOf(hass, entityId) {
   return hass.devices?.[entry.device_id]?.area_id ?? null;
 }
 
+function canDim(stateObj) {
+  return !!stateObj && !DEAD_STATES.has(stateObj.state) && isDimmable(stateObj);
+}
+
 /**
- * The light the card dims: the configured one if it exists, otherwise the
- * area's only available light that supports brightness. Null means no drag.
+ * The light the card dims: the configured one, otherwise the area's only light.
+ * The light must be available and support brightness. Null means no drag.
  */
 export function pickLight(hass, areaId, configured) {
-  if (configured) return hass.states?.[configured] ? configured : null;
-  const found = Object.keys(hass.entities ?? {}).filter((id) => {
-    if (!id.startsWith('light.')) return false;
-    const st = hass.states?.[id];
-    return st && !DEAD_STATES.has(st.state) && isDimmable(st) && areaOf(hass, id) === areaId;
-  });
+  if (configured) return canDim(hass.states?.[configured]) ? configured : null;
+  const found = Object.keys(hass.entities ?? {}).filter(
+    (id) => id.startsWith('light.') && canDim(hass.states?.[id]) && areaOf(hass, id) === areaId,
+  );
   return found.length === 1 ? found[0] : null;
+}
+
+/** True when a pointerdown may start a new drag: primary pointer, main button, no drag in progress. */
+export function canStartDrag(drag, ev) {
+  return !drag && ev.isPrimary !== false && !(ev.button > 0);
+}
+
+/**
+ * What a pointermove means for a pending or active drag `d` ({x, y, active}):
+ * 'abandon' (no button held, or vertical movement first), 'wait' (below the
+ * threshold), 'start' (enter the drag) or 'drag' (update the brightness).
+ */
+export function classifyMove(d, ev, thresholdPx) {
+  if (ev.buttons === 0) return 'abandon';
+  if (d.active) return 'drag';
+  const dx = Math.abs(ev.clientX - d.x);
+  const dy = Math.abs(ev.clientY - d.y);
+  if (dy > thresholdPx && dy >= dx) return 'abandon';
+  if (dx <= thresholdPx || dx <= dy) return 'wait';
+  return 'start';
 }
 
 /** Brightness in percent that a drag starts from. */
@@ -50,18 +72,25 @@ export function dragToBrightness(startPct, dxPx, widthPx) {
 
 /**
  * Calls fn at most once per intervalMs. A value that arrives too early is kept
- * and sent by flush(), unless it equals the last value sent.
+ * and sent when the interval ends, or by flush(), unless it equals the last
+ * value sent.
  */
-export function createThrottle(fn, intervalMs, now = () => Date.now()) {
+export function createThrottle(fn, intervalMs, now = () => Date.now(), timers = globalThis) {
   let last = -Infinity;
   let lastValue;
   let pending;
   let hasPending = false;
+  let timer = null;
   const send = (v) => {
     last = now();
     lastValue = v;
     hasPending = false;
     fn(v);
+  };
+  const sendPending = () => {
+    timer = null;
+    if (hasPending && pending !== lastValue) send(pending);
+    hasPending = false;
   };
   return {
     call(v) {
@@ -69,11 +98,12 @@ export function createThrottle(fn, intervalMs, now = () => Date.now()) {
       else {
         pending = v;
         hasPending = true;
+        if (timer == null) timer = timers.setTimeout(sendPending, intervalMs - (now() - last));
       }
     },
     flush() {
-      if (hasPending && pending !== lastValue) send(pending);
-      hasPending = false;
+      if (timer != null) timers.clearTimeout(timer);
+      sendPending();
     },
   };
 }
@@ -175,7 +205,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
     }
 
     _down(ev) {
-      if (ev.button > 0 || !startedOnLightControl(ev)) return;
+      if (!canStartDrag(this._drag, ev) || !startedOnLightControl(ev)) return;
       const entityId = this._light();
       if (!entityId) return;
       this._drag = {
@@ -188,11 +218,10 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
     _move(ev) {
       const d = this._drag;
       if (!d || ev.pointerId !== d.pointerId) return;
-      const dx = ev.clientX - d.x;
-      const dy = ev.clientY - d.y;
-      if (!d.active) {
-        if (Math.abs(dy) > DRAG_START_PX && Math.abs(dy) >= Math.abs(dx)) { this._drag = null; return; }
-        if (Math.abs(dx) <= DRAG_START_PX || Math.abs(dx) <= Math.abs(dy)) return;
+      const kind = classifyMove(d, ev, DRAG_START_PX);
+      if (kind === 'abandon') { this._end(); return; }
+      if (kind === 'wait') return;
+      if (kind === 'start') {
         d.active = true;
         d.x = ev.clientX; // measure from here so the bar does not jump by the threshold
         try { this.setPointerCapture(ev.pointerId); } catch (_) { /* pointer already gone */ }
