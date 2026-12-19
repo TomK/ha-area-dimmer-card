@@ -115,9 +115,11 @@ export function createThrottle(fn, intervalMs, now = () => Date.now(), timers = 
 const CONTROL_TAGS = new Set(['HUI-AREA-CONTROLS-CARD-FEATURE']);
 const DRAG_START_PX = 8;
 const THROTTLE_MS = 300;
+const HOLD_MS = 400;
 
 const STYLE = `
-  :host { display: block; position: relative; touch-action: pan-y; }
+  :host { display: block; position: relative; touch-action: pan-y; -webkit-touch-callout: none; }
+  :host(.dragging) { user-select: none; -webkit-user-select: none; }
   .bar {
     position: absolute; inset: 0; display: none; align-items: center;
     border-radius: var(--ha-card-border-radius, 12px); overflow: hidden;
@@ -160,6 +162,8 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
       this.addEventListener('pointermove', (e) => this._move(e), true);
       this.addEventListener('pointerup', (e) => this._up(e), true);
       this.addEventListener('pointercancel', () => this._end(), true);
+      // A long press opens the bar; stop the browser's own long-press menu.
+      this.addEventListener('contextmenu', (e) => { if (this._drag) e.preventDefault(); }, true);
     }
 
     setConfig(config) {
@@ -213,6 +217,19 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
         start: startBrightness(this._hass.states[entityId]), active: false, pct: null,
         throttle: createThrottle((pct) => this._send(entityId, pct), THROTTLE_MS),
       };
+      const d = this._drag;
+      d.holdTimer = setTimeout(() => { if (this._drag === d && !d.active) this._open(d); }, HOLD_MS);
+    }
+
+    /** Opens the bar at the light's current brightness; no service call until the pointer moves. */
+    _open(d) {
+      clearTimeout(d.holdTimer);
+      d.active = true;
+      d.pct = d.start;
+      try { this.setPointerCapture(d.pointerId); } catch (_) { /* pointer already gone */ }
+      this.classList.add('dragging');
+      this._show(d.start);
+      this._bar.classList.add('open');
     }
 
     _move(ev) {
@@ -222,10 +239,8 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
       if (kind === 'abandon') { this._end(); return; }
       if (kind === 'wait') return;
       if (kind === 'start') {
-        d.active = true;
         d.x = ev.clientX; // measure from here so the bar does not jump by the threshold
-        try { this.setPointerCapture(ev.pointerId); } catch (_) { /* pointer already gone */ }
-        this._bar.classList.add('open');
+        this._open(d);
       }
       ev.preventDefault();
       const pct = dragToBrightness(d.start, ev.clientX - d.x, this.getBoundingClientRect().width || 1);
@@ -246,9 +261,12 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
     _end() {
       const d = this._drag;
       this._drag = null;
-      if (!d?.active) return;
+      if (!d) return;
+      clearTimeout(d.holdTimer);
+      if (!d.active) return;
       d.throttle.flush();
       this._bar.classList.remove('open');
+      this.classList.remove('dragging');
     }
 
     _show(pct) {
