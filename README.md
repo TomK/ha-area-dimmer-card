@@ -4,7 +4,7 @@ Home Assistant's built-in compact **area card**, with press-and-drag dimming on 
 
 - At rest it is the built-in area card: same look, same options, same tap behaviour.
 - **Tap the light button:** switches the light on or off.
-- **Press and drag on the light button:** the button opens into a brightness bar across the card. Drag left or right to dim, starting from the current brightness, and let go to keep it. Dragging to 0% switches the light off.
+- **Press and drag on the light button:** the button opens into a brightness bar across the card. The finger's position across the card sets the brightness: the left edge is 0% and the right edge is 100%. Let go to keep it. Dragging to 0% switches the light off.
 - **Press and hold the light button:** the bar opens at the current brightness without changing the light. Drag to dim, or let go to close it.
 
 Dragging works when the area has exactly one dimmable light, or when you name one with `light:`.

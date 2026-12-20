@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   pickLight,
   startBrightness,
-  dragToBrightness,
+  positionToBrightness,
   createThrottle,
   classifyMove,
   canStartDrag,
@@ -99,10 +99,13 @@ test('startBrightness on without brightness = 100', () => {
   assert.equal(startBrightness(light('on', ['brightness'], { brightness: null })), 100);
 });
 
-test('dragToBrightness is relative and clamped', () => {
-  assert.equal(dragToBrightness(50, 100, 400), 75);
-  assert.equal(dragToBrightness(50, -400, 400), 0);
-  assert.equal(dragToBrightness(90, 200, 400), 100);
+test('positionToBrightness maps the finger across the card to 0-100, clamped', () => {
+  assert.equal(positionToBrightness(100, 100, 400), 0);
+  assert.equal(positionToBrightness(300, 100, 400), 50);
+  assert.equal(positionToBrightness(500, 100, 400), 100);
+  assert.equal(positionToBrightness(40, 100, 400), 0);
+  assert.equal(positionToBrightness(620, 100, 400), 100);
+  assert.equal(positionToBrightness(200, 100, 0), 0);
 });
 
 test('createThrottle limits calls and flushes the last value once', () => {
@@ -188,4 +191,11 @@ test('createThrottle sends a held value when the interval ends, without a furthe
   assert.deepEqual(sent, [10, 40]);
   th.flush();
   assert.deepEqual(sent, [10, 40]);
+});
+
+test('classifyMove: after a hold, small wobble waits and a real move drags', () => {
+  const d = { x: 100, y: 50, active: true, held: true };
+  assert.equal(classifyMove(d, { clientX: 104, clientY: 53, buttons: 1 }, 8), 'wait');
+  assert.equal(classifyMove(d, { clientX: 112, clientY: 50, buttons: 1 }, 8), 'drag');
+  assert.equal(classifyMove(d, { clientX: 100, clientY: 50, buttons: 0 }, 8), 'abandon');
 });

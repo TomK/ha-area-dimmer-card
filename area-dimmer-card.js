@@ -42,15 +42,16 @@ export function canStartDrag(drag, ev) {
 }
 
 /**
- * What a pointermove means for a pending or active drag `d` ({x, y, active}):
+ * What a pointermove means for a pending or active drag `d` ({x, y, active, held}):
  * 'abandon' (no button held, or vertical movement first), 'wait' (below the
  * threshold), 'start' (enter the drag) or 'drag' (update the brightness).
+ * A bar opened by a hold (`held`) waits until the finger moves past the threshold.
  */
 export function classifyMove(d, ev, thresholdPx) {
   if (ev.buttons === 0) return 'abandon';
-  if (d.active) return 'drag';
   const dx = Math.abs(ev.clientX - d.x);
   const dy = Math.abs(ev.clientY - d.y);
+  if (d.active) return d.held && dx <= thresholdPx && dy <= thresholdPx ? 'wait' : 'drag';
   if (dy > thresholdPx && dy >= dx) return 'abandon';
   if (dx <= thresholdPx || dx <= dy) return 'wait';
   return 'start';
@@ -64,9 +65,10 @@ export function startBrightness(stateObj) {
   return Math.round((b / 255) * 100);
 }
 
-/** Brightness after dragging dxPx across a card widthPx wide (full width = 100%). */
-export function dragToBrightness(startPct, dxPx, widthPx) {
-  const pct = Math.round(startPct + (dxPx / widthPx) * 100);
+/** Brightness for a finger at clientX over a card from leftPx, widthPx wide: left edge 0%, right edge 100%. */
+export function positionToBrightness(clientX, leftPx, widthPx) {
+  if (!(widthPx > 0)) return 0;
+  const pct = Math.round(((clientX - leftPx) / widthPx) * 100);
   return Math.min(100, Math.max(0, pct));
 }
 
@@ -218,7 +220,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
         throttle: createThrottle((pct) => this._send(entityId, pct), THROTTLE_MS),
       };
       const d = this._drag;
-      d.holdTimer = setTimeout(() => { if (this._drag === d && !d.active) this._open(d); }, HOLD_MS);
+      d.holdTimer = setTimeout(() => { if (this._drag === d && !d.active) { d.held = true; this._open(d); } }, HOLD_MS);
     }
 
     /** Opens the bar at the light's current brightness; no service call until the pointer moves. */
@@ -238,12 +240,11 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
       const kind = classifyMove(d, ev, DRAG_START_PX);
       if (kind === 'abandon') { this._end(); return; }
       if (kind === 'wait') return;
-      if (kind === 'start') {
-        d.x = ev.clientX; // measure from here so the bar does not jump by the threshold
-        this._open(d);
-      }
+      if (kind === 'start') this._open(d);
+      d.held = false;
       ev.preventDefault();
-      const pct = dragToBrightness(d.start, ev.clientX - d.x, this.getBoundingClientRect().width || 1);
+      const rect = this.getBoundingClientRect();
+      const pct = positionToBrightness(ev.clientX, rect.left, rect.width);
       if (pct !== d.pct) {
         d.pct = pct;
         this._show(pct);
