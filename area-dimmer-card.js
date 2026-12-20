@@ -36,6 +36,21 @@ export function pickLight(hass, areaId, configured) {
   return found.length === 1 ? found[0] : null;
 }
 
+/**
+ * The light a pressed area-controls button dims. The button's `control` is
+ * HA's own: {type: 'entity', value: entity_id} for one entity, or
+ * {type: 'domain', value: 'light'} for all lights in the area, which uses
+ * pickLight. Null means no drag.
+ */
+export function lightForControl(hass, areaId, control, configured) {
+  if (control?.type === 'entity') {
+    const id = control.value;
+    return typeof id === 'string' && id.startsWith('light.') && canDim(hass.states?.[id]) ? id : null;
+  }
+  if (control?.type === 'domain' && control.value === 'light') return pickLight(hass, areaId, configured);
+  return null;
+}
+
 /** True when a pointerdown may start a new drag: primary pointer, main button, no drag in progress. */
 export function canStartDrag(drag, ev) {
   return !drag && ev.isPrimary !== false && !(ev.button > 0);
@@ -114,7 +129,8 @@ export function createThrottle(fn, intervalMs, now = () => Date.now(), timers = 
  * Custom element (browser only)
  * ------------------------------------------------------------------------- */
 
-const CONTROL_TAGS = new Set(['HUI-AREA-CONTROLS-CARD-FEATURE']);
+const FEATURE_TAG = 'HUI-AREA-CONTROLS-CARD-FEATURE';
+const BUTTON_TAG = 'HA-CONTROL-BUTTON';
 const DRAG_START_PX = 8;
 const THROTTLE_MS = 300;
 const HOLD_MS = 400;
@@ -134,6 +150,11 @@ const STYLE = `
     position: absolute; inset: 0 auto 0 0; width: 0;
     background: var(--state-light-active-color, var(--amber-color, #ff9800)); opacity: 0.35;
   }
+  .name {
+    position: relative; padding: 0 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; color: var(--primary-text-color);
+    font-size: var(--ha-font-size-m, 14px); font-weight: var(--ha-font-weight-medium, 500);
+  }
   .label {
     position: relative; margin-left: auto; padding: 0 16px; display: flex; gap: 8px;
     align-items: center; color: var(--primary-text-color);
@@ -143,8 +164,16 @@ const STYLE = `
   .label ha-icon { color: var(--state-light-active-color, var(--amber-color, #ff9800)); }
 `;
 
-function startedOnLightControl(ev) {
-  return ev.composedPath().some((el) => el && CONTROL_TAGS.has(el.tagName));
+/** The area-controls button a pointer event started on, or null. */
+function pressedButton(ev) {
+  const path = ev.composedPath();
+  const button = path.find((el) => el?.tagName === BUTTON_TAG);
+  return button && path.some((el) => el?.tagName === FEATURE_TAG) ? button : null;
+}
+
+/** Number of buttons beside the pressed one, itself included. */
+function buttonCount(button) {
+  return [...(button.parentNode?.children ?? [])].filter((el) => el.tagName === BUTTON_TAG).length;
 }
 
 if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-card')) {
@@ -153,12 +182,13 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
       super();
       this._root = this.attachShadow({ mode: 'open' });
       this._root.innerHTML = `<style>${STYLE}</style>
-        <div class="bar"><div class="fill"></div>
+        <div class="bar"><div class="fill"></div><span class="name"></span>
           <div class="label"><ha-icon icon="mdi:lightbulb"></ha-icon><span class="pct"></span></div>
         </div>`;
       this._bar = this._root.querySelector('.bar');
       this._fill = this._root.querySelector('.fill');
       this._pct = this._root.querySelector('.pct');
+      this._name = this._root.querySelector('.name');
       this._drag = null;
       this.addEventListener('pointerdown', (e) => this._down(e), true);
       this.addEventListener('pointermove', (e) => this._move(e), true);
@@ -206,14 +236,15 @@ if (typeof customElements !== 'undefined' && !customElements.get('area-dimmer-ca
       return { area, display_type: 'compact', features: [{ type: 'area-controls', controls: ['light'] }], features_position: 'inline' };
     }
 
-    _light() {
-      return this._hass ? pickLight(this._hass, this._config.area, this._config.light) : null;
-    }
-
     _down(ev) {
-      if (!canStartDrag(this._drag, ev) || !startedOnLightControl(ev)) return;
-      const entityId = this._light();
+      if (!canStartDrag(this._drag, ev) || !this._hass) return;
+      const button = pressedButton(ev);
+      if (!button) return;
+      const entityId = lightForControl(this._hass, this._config.area, button.control, this._config.light);
       if (!entityId) return;
+      // With several buttons, name the light so it is clear which one dims.
+      this._name.textContent = buttonCount(button) > 1
+        ? this._hass.states[entityId]?.attributes?.friendly_name ?? entityId : '';
       this._drag = {
         entityId, pointerId: ev.pointerId, x: ev.clientX, y: ev.clientY,
         start: startBrightness(this._hass.states[entityId]), active: false, pct: null,

@@ -7,6 +7,7 @@ import {
   createThrottle,
   classifyMove,
   canStartDrag,
+  lightForControl,
 } from '../area-dimmer-card.js';
 
 const light = (state, modes = ['brightness'], attrs = {}) => ({
@@ -198,4 +199,43 @@ test('classifyMove: after a hold, small wobble waits and a real move drags', () 
   assert.equal(classifyMove(d, { clientX: 104, clientY: 53, buttons: 1 }, 8), 'wait');
   assert.equal(classifyMove(d, { clientX: 112, clientY: 50, buttons: 1 }, 8), 'drag');
   assert.equal(classifyMove(d, { clientX: 100, clientY: 50, buttons: 0 }, 8), 'abandon');
+});
+
+const twoLights = () => makeHass({
+  entities: {
+    'light.lamp': { entity_id: 'light.lamp', area_id: 'bedroom' },
+    'light.strip': { entity_id: 'light.strip', area_id: 'bedroom' },
+    'light.plain': { entity_id: 'light.plain', area_id: 'bedroom' },
+    'switch.fan': { entity_id: 'switch.fan', area_id: 'bedroom' },
+  },
+  states: {
+    'light.lamp': light('off', ['color_temp', 'hs']),
+    'light.strip': light('on', ['xy'], { brightness: 51 }),
+    'light.plain': light('off', ['onoff']),
+    'switch.fan': { state: 'off', attributes: {} },
+  },
+});
+
+test('lightForControl: an entity button dims its own light', () => {
+  const hass = twoLights();
+  assert.equal(lightForControl(hass, 'bedroom', { type: 'entity', value: 'light.lamp' }), 'light.lamp');
+  assert.equal(lightForControl(hass, 'bedroom', { type: 'entity', value: 'light.strip' }), 'light.strip');
+});
+
+test('lightForControl: an entity button ignores the configured light', () => {
+  assert.equal(lightForControl(twoLights(), 'bedroom', { type: 'entity', value: 'light.strip' }, 'light.lamp'), 'light.strip');
+});
+
+test('lightForControl: on/off-only light, non-light entity or unknown control gives no drag', () => {
+  const hass = twoLights();
+  assert.equal(lightForControl(hass, 'bedroom', { type: 'entity', value: 'light.plain' }), null);
+  assert.equal(lightForControl(hass, 'bedroom', { type: 'entity', value: 'switch.fan' }), null);
+  assert.equal(lightForControl(hass, 'bedroom', { type: 'domain', value: 'switch' }), null);
+  assert.equal(lightForControl(hass, 'bedroom', undefined), null);
+});
+
+test('lightForControl: the room light button uses pickLight', () => {
+  const hass = twoLights();
+  assert.equal(lightForControl(hass, 'bedroom', { type: 'domain', value: 'light' }), null);
+  assert.equal(lightForControl(hass, 'bedroom', { type: 'domain', value: 'light' }, 'light.lamp'), 'light.lamp');
 });
